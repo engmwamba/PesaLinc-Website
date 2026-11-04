@@ -1,0 +1,13 @@
+node_modules
+.DS_Store
+.next
+dist
+**/dist
+**/.next
+**/tsconfig.tsbuildinfo
+coverage
+.env
+.env.*
+!.env.example
+apps/api/prisma/generated
+*.log

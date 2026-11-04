@@ -1,0 +1,321 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+
+enum UserStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  RESTRICTED
+  SUSPENDED
+  CLOSED
+}
+enum Role {
+  MEMBER
+  SUPPORT
+  TASK_REVIEWER
+  FINANCE_ADMIN
+  ADMIN
+  SUPER_ADMIN
+}
+enum TaskStatus {
+  DRAFT
+  PENDING_APPROVAL
+  PUBLISHED
+  PAUSED
+  EXHAUSTED
+  EXPIRED
+  CANCELLED
+}
+enum SubmissionStatus {
+  STARTED
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+}
+enum LedgerAccountType {
+  ASSET
+  LIABILITY
+  REVENUE
+  EXPENSE
+  EQUITY
+}
+enum LedgerTransactionStatus {
+  PENDING
+  POSTED
+  REVERSED
+}
+enum LedgerTransactionType {
+  REWARD_APPROVAL
+  REFERRAL_REWARD
+  WITHDRAWAL_RESERVATION
+  WITHDRAWAL_SETTLEMENT
+  WITHDRAWAL_RELEASE
+  PAYMENT_SETTLEMENT
+  REVERSAL
+  ADJUSTMENT
+}
+enum WithdrawalStatus {
+  REQUESTED
+  UNDER_REVIEW
+  APPROVED_FOR_PAYOUT
+  PROCESSING
+  COMPLETED
+  REJECTED
+  FAILED
+  REVERSED
+  RECONCILIATION_REQUIRED
+}
+enum PaymentMode {
+  MOCK
+  SANDBOX
+  PRODUCTION
+}
+
+model User {
+  id String @id @default(cuid())
+  email String @unique
+  phoneE164 String @unique
+  passwordHash String
+  fullName String
+  status UserStatus @default(PENDING_VERIFICATION)
+  emailVerifiedAt DateTime?
+  phoneVerifiedAt DateTime?
+  termsAcceptedAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  profile UserProfile?
+  roles UserRole[]
+  sessions Session[]
+  verificationChallenges VerificationChallenge[]
+  referralCode ReferralCode?
+  referredBy ReferralAttribution? @relation("Referee")
+  referrals ReferralAttribution[] @relation("Referrer")
+  submissions TaskSubmission[]
+  ledgerTransactions LedgerTransaction[]
+  ledgerEntries LedgerEntry[]
+  withdrawals WithdrawalRequest[]
+  notifications Notification[]
+  @@index([status, createdAt])
+}
+model UserProfile {
+  id String @id @default(cuid())
+ userId String @unique
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ timezone String @default("Africa/Nairobi")
+ payoutPhoneE164 String?
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+}
+model UserRole {
+  userId String
+ role Role
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ assignedAt DateTime @default(now())
+ @@id([userId,role])
+ @@index([role])
+}
+model Session {
+  id String @id @default(cuid())
+ userId String
+ tokenHash String @unique
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ expiresAt DateTime
+ revokedAt DateTime?
+ createdAt DateTime @default(now())
+ @@index([userId,expiresAt])
+}
+model VerificationChallenge {
+  id String @id @default(cuid())
+ userId String
+ channel String
+ destinationHash String
+ tokenHash String
+ expiresAt DateTime
+ consumedAt DateTime?
+ attempts Int @default(0)
+ createdAt DateTime @default(now())
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@index([userId,channel,expiresAt])
+}
+model AuditEvent {
+  id String @id @default(cuid())
+ actorUserId String?
+ subjectUserId String?
+ action String
+ resourceType String
+ resourceId String?
+ metadata Json?
+ ipHash String?
+ createdAt DateTime @default(now())
+ @@index([actorUserId,createdAt])
+ @@index([resourceType,resourceId])
+}
+
+model TaskProvider {
+  id String @id @default(cuid())
+ name String
+ verifiedAt DateTime?
+ campaigns Campaign[]
+ createdAt DateTime @default(now())
+}
+model Campaign {
+  id String @id @default(cuid())
+ providerId String
+ provider TaskProvider @relation(fields:[providerId], references:[id])
+ name String
+ fundedMinor BigInt @default(0)
+ currency String @default("KES")
+ verifiedAt DateTime?
+ tasks Task[]
+ createdAt DateTime @default(now())
+}
+model Task {
+  id String @id @default(cuid())
+ campaignId String
+ campaign Campaign @relation(fields:[campaignId],references:[id])
+ title String
+ description String
+ kind String
+ rewardMinor Int
+ currency String @default("KES")
+ maxCompletions Int
+ completionCount Int @default(0)
+ startsAt DateTime?
+ endsAt DateTime?
+ status TaskStatus @default(DRAFT)
+ eligibility Json?
+ verificationRules Json?
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ submissions TaskSubmission[]
+ @@index([status,startsAt,endsAt])
+}
+model TaskSubmission {
+  id String @id @default(cuid())
+ taskId String
+ userId String
+ task Task @relation(fields:[taskId],references:[id])
+ user User @relation(fields:[userId],references:[id])
+ status SubmissionStatus @default(STARTED)
+ evidence Json?
+ submittedAt DateTime?
+ reviewedAt DateTime?
+ reviewerId String?
+ reviewNote String?
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ @@unique([taskId,userId])
+ @@index([status,createdAt])
+}
+
+model ReferralCode {
+  id String @id @default(cuid())
+ userId String @unique
+ code String @unique
+ user User @relation(fields:[userId],references:[id])
+ createdAt DateTime @default(now())
+}
+model ReferralAttribution {
+  id String @id @default(cuid())
+ referrerId String
+ refereeId String @unique
+ code String
+ status String @default("ATTRIBUTED")
+ qualifiedAt DateTime?
+ createdAt DateTime @default(now())
+ referrer User @relation("Referrer",fields:[referrerId],references:[id])
+ referee User @relation("Referee",fields:[refereeId],references:[id])
+ @@index([referrerId,status])
+}
+
+model LedgerAccount {
+  id String @id @default(cuid())
+ code String @unique
+ name String
+ type LedgerAccountType
+ currency String @default("KES")
+ entries LedgerEntry[]
+ createdAt DateTime @default(now())
+}
+model LedgerTransaction {
+  id String @id @default(cuid())
+ idempotencyKey String @unique
+ type LedgerTransactionType
+ status LedgerTransactionStatus @default(PENDING)
+ userId String?
+ user User? @relation(fields:[userId],references:[id])
+ amountMinor BigInt
+ currency String @default("KES")
+ source String
+ externalReference String?
+ relatedId String?
+ metadata Json?
+ createdAt DateTime @default(now())
+ postedAt DateTime?
+ entries LedgerEntry[]
+ @@index([userId,createdAt])
+ @@index([type,status])
+}
+model LedgerEntry {
+  id String @id @default(cuid())
+ transactionId String
+ accountId String
+  userId String?
+ debitMinor BigInt @default(0)
+ creditMinor BigInt @default(0)
+ transaction LedgerTransaction @relation(fields:[transactionId],references:[id])
+ account LedgerAccount @relation(fields:[accountId],references:[id])
+  user User? @relation(fields:[userId],references:[id])
+ createdAt DateTime @default(now())
+ @@index([accountId,createdAt])
+  @@index([userId,accountId,createdAt])
+ @@index([transactionId])
+}
+model WithdrawalRequest {
+  id String @id @default(cuid())
+ userId String
+ user User @relation(fields:[userId],references:[id])
+ amountMinor Int
+ feeMinor Int @default(0)
+ destinationPhoneE164 String
+ status WithdrawalStatus @default(REQUESTED)
+ idempotencyKey String @unique
+ providerReference String?
+ reviewedBy String?
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ @@index([status,createdAt])
+ @@index([userId,createdAt])
+}
+model PaymentEvent {
+  id String @id @default(cuid())
+ provider String
+ eventId String
+ eventType String
+ payload Json
+ receivedAt DateTime @default(now())
+ processedAt DateTime?
+ @@unique([provider,eventId])
+ @@index([processedAt,receivedAt])
+}
+model Notification {
+  id String @id @default(cuid())
+ userId String
+ user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+ kind String
+ title String
+ body String
+ readAt DateTime?
+ createdAt DateTime @default(now())
+ @@index([userId,readAt,createdAt])
+}
+model PlatformSetting {
+  key String @id
+ value Json
+ updatedAt DateTime @updatedAt
+}
