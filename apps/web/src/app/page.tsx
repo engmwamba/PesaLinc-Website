@@ -1,62 +1,235 @@
 'use client';
 
 import type React from 'react';
-import { useEffect, useState } from 'react';
-import { ArrowLeftRight, Clapperboard, ClipboardList, Coins, Grid2X2, Settings, UsersRound, Wallet, Copy, ShieldCheck } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDownLeft, ArrowRight, ArrowUpRight, BadgeCheck, BookOpen, CheckCircle2,
+  CircleDollarSign, ClipboardList, Compass, Grid2X2, LockKeyhole, LogOut,
+  ShieldCheck, Sparkles, Wallet, UsersRound,
+} from 'lucide-react';
 
-const links = [
-  { id: 'overview', label: 'Overview', Icon: Grid2X2 }, { id: 'referrals', label: 'Referrals', Icon: UsersRound },
-  { id: 'videos', label: 'Videos', Icon: Clapperboard }, { id: 'surveys', label: 'Surveys', Icon: ClipboardList },
-  { id: 'wallet', label: 'M-Pesa wallet', Icon: Wallet }, { id: 'transactions', label: 'Transactions', Icon: ArrowLeftRight },
-  { id: 'admin', label: 'Admin', Icon: Settings },
+type Page = 'overview' | 'auth' | 'referrals' | 'videos' | 'surveys' | 'wallet' | 'transactions';
+type Member = { id: string; fullName: string; status: string };
+type Task = { id: string; title: string; description: string; kind: string; rewardMinor: number; currency: string; endsAt: string | null; campaign: { name: string } };
+type Transaction = { id: string; type: string; status: string; amountMinor: string; currency: string; createdAt: string; externalReference: string | null; relatedId: string | null };
+type Summary = { available: { amountMinor: number | string }; pending: { amountMinor: number | string }; lifetimeApproved: { amountMinor: number | string }; verifiedReferrals: number; paymentRequests: number; accountStatus: string };
+
+const api = process.env.NEXT_PUBLIC_API_URL || '/api/v1';
+const navItems: { id: Page; label: string; Icon: typeof Grid2X2 }[] = [
+  { id: 'overview', label: 'Overview', Icon: Grid2X2 },
+  { id: 'referrals', label: 'Referrals', Icon: UsersRound },
+  { id: 'videos', label: 'Watch & learn', Icon: BookOpen },
+  { id: 'surveys', label: 'Surveys & tasks', Icon: ClipboardList },
+  { id: 'wallet', label: 'M-Pesa wallet', Icon: Wallet },
+  { id: 'transactions', label: 'Transactions', Icon: Compass },
 ];
-const api = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+
+const money = (minor: number | string, currency = 'KES') => new Intl.NumberFormat('en-KE', {
+  style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
+}).format(Number(minor) / 100);
 
 export default function Home() {
-  const [page, setPage] = useState('overview');
-  const [apiState, setApiState] = useState<'checking'|'online'|'offline'>('checking');
-  const [copied, setCopied] = useState(false);
-  const [authMode, setAuthMode] = useState<'login'|'register'>('login');
-  const [authName, setAuthName] = useState(''); const [authEmail, setAuthEmail] = useState(''); const [authPhone, setAuthPhone] = useState(''); const [authPassword, setAuthPassword] = useState('');
-  const [authMessage, setAuthMessage] = useState(''); const [authError, setAuthError] = useState(''); const [devCodes, setDevCodes] = useState<{emailCode:string;phoneCode:string}|null>(null); const [emailCode,setEmailCode]=useState(''); const [phoneCode,setPhoneCode]=useState(''); const [member,setMember]=useState<{id:string;fullName:string;status:string}|null>(null);
-  const [summary,setSummary]=useState<any>(null);
-  const [transactions,setTransactions]=useState<any[]>([]);
-  useEffect(() => { fetch(`${api}/health`).then(r => r.ok ? setApiState('online') : setApiState('offline')).catch(() => setApiState('offline')); }, []);
-  useEffect(() => { if(!member)return; fetch(`${api}/dashboard`,{credentials:'include'}).then(r=>r.ok?r.json():null).then(data=>setSummary(data)).catch(()=>setSummary(null)); fetch(`${api}/transactions?limit=5`,{credentials:'include'}).then(r=>r.ok?r.json():null).then(data=>setTransactions(Array.isArray(data?.items)?data.items:[])).catch(()=>setTransactions([])); },[member]);
-  const nav = (id: string) => { setPage(id); window.scrollTo({ top: 0, behavior: 'smooth' }); };
-  const authenticate = async (event: React.FormEvent) => {
-    event.preventDefault(); setAuthError(''); setAuthMessage('');
+  const [page, setPage] = useState<Page>('overview');
+  const [member, setMember] = useState<Member | null>(null);
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [summary, setSummary] = useState<Summary | null>(null);
+  const [summaryState, setSummaryState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [transactionState, setTransactionState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [taskState, setTaskState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [taskMessage, setTaskMessage] = useState('');
+
+  const go = (next: Page) => {
+    setPage(next);
+    setTaskMessage('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    fetch(`${api}/auth/me`, { credentials: 'include' })
+      .then((response) => response.ok ? response.json() : null)
+      .then((user) => { if (user?.id) setMember({ id: user.id, fullName: user.fullName, status: user.status }); })
+      .catch(() => undefined);
+    fetch(`${api}/tasks`)
+      .then((response) => { if (!response.ok) throw new Error(); return response.json(); })
+      .then((items) => { setTasks(Array.isArray(items) ? items : []); setTaskState('ready'); })
+      .catch(() => setTaskState('error'));
+  }, []);
+
+  useEffect(() => {
+    if (!member) return;
+    setSummaryState('loading');
+    setTransactionState('loading');
+    fetch(`${api}/dashboard`, { credentials: 'include' })
+      .then((response) => { if (!response.ok) throw new Error(); return response.json(); })
+      .then((data) => { setSummary(data); setSummaryState('ready'); })
+      .catch(() => setSummaryState('error'));
+    fetch(`${api}/transactions?limit=8`, { credentials: 'include' })
+      .then((response) => { if (!response.ok) throw new Error(); return response.json(); })
+      .then((data) => { setTransactions(Array.isArray(data?.items) ? data.items : []); setTransactionState('ready'); })
+      .catch(() => setTransactionState('error'));
+  }, [member]);
+
+  const matchingTasks = useMemo(() => tasks.filter((task) => {
+    const kind = task.kind.toLowerCase();
+    return page === 'surveys' ? kind.includes('survey') || kind.includes('task') : kind.includes('video') || kind.includes('learn');
+  }), [tasks, page]);
+
+  const signIn = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setAuthError('');
+    setAuthBusy(true);
     try {
-      const path = authMode==='register' ? 'register' : 'login';
-      const payload = authMode==='register' ? {fullName:authName,email:authEmail,phone:authPhone,password:authPassword,acceptTerms:true} : {email:authEmail,password:authPassword};
-      const response = await fetch(`${api}/auth/${path}`, {method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-      const data = await response.json(); if(!response.ok) throw new Error(data.message||'Unable to continue.');
-      if(path==='register') {setDevCodes(data.verification?.sandboxOnly ? data.verification : null);setAuthMessage(data.verification?.sandboxOnly ? 'Account created. Use the local-only verification codes below to activate your account.' : data.verification);}
-      else {setMember(data.user);setPage('overview');setAuthMessage('Signed in. Your balance and activity will load when the member data endpoints are available.');}
-    } catch(error) {setAuthError(error instanceof Error?error.message:'Unable to reach PesaLinc.');}
+      const response = await fetch(`${api}/auth/login`, {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: authEmail, password: authPassword }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || 'We could not sign you in. Check your details and try again.');
+      setMember(data.user);
+      go('overview');
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'We could not connect. Please try again.');
+    } finally {
+      setAuthBusy(false);
+    }
   };
-  const verify = async (channel:'email'|'phone') => {
-    setAuthError(''); try { const response=await fetch(`${api}/auth/verify/${channel}`,{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:channel==='email'?emailCode:phoneCode})}); const data=await response.json();if(!response.ok)throw new Error(data.message||'Verification failed.');setAuthMessage(`${channel==='email'?'Email':'Phone'} verified.`);if(channel==='phone'){const me=await fetch(`${api}/auth/me`,{credentials:'include'});if(me.ok){const user=await me.json();setMember({id:user.id,fullName:user.fullName,status:user.status});}}} catch(error){setAuthError(error instanceof Error?error.message:'Verification failed.');}
+
+  const signOut = async () => {
+    await fetch(`${api}/auth/logout`, { method: 'POST', credentials: 'include' }).catch(() => undefined);
+    setMember(null);
+    setSummary(null);
+    setTransactions([]);
+    go('overview');
   };
-  const logout = async()=>{await fetch(`${api}/auth/logout`,{method:'POST',credentials:'include'}).catch(()=>{});setMember(null);setSummary(null);setAuthMessage('You are signed out.');};
-  const money=(minor:number|string|undefined)=>minor===undefined?'—':`KSh ${(Number(minor)/100).toLocaleString('en-KE',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+
+  const startTask = async (taskId: string) => {
+    if (!member) { go('auth'); return; }
+    setTaskMessage('');
+    try {
+      const response = await fetch(`${api}/tasks/${taskId}/start`, { method: 'POST', credentials: 'include' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || 'This opportunity could not be started.');
+      setTaskMessage('You’re ready to begin. Follow the instructions provided for this activity.');
+    } catch (error) {
+      setTaskMessage(error instanceof Error ? error.message : 'This opportunity could not be started.');
+    }
+  };
+
+  const header = <header className="topbar">
+    <a className="brand" href="#home" onClick={(event) => { event.preventDefault(); go('overview'); }} aria-label="PesaLinc home">
+      <span className="logo">P</span><span>PesaLinc</span>
+    </a>
+    {member ? <div className="topright"><span className="account-currency">KES ACCOUNT</span><span className="member-name">{member.fullName}</span><button className="ghost signout" onClick={signOut}><LogOut size={16}/> Sign out</button></div>
+      : <div className="topright"><span className="launch-label"><span/> Built for Kenya</span><button className="button button-outline" onClick={() => go('auth')}>Member sign in</button></div>}
+  </header>;
 
   return <div className="app">
-    <header className="topbar"><a className="brand" href="#overview" onClick={e => {e.preventDefault(); nav('overview')}}><span className="logo">P</span>PesaLinc</a><div className="topright"><span className="pill">KES ACCOUNT</span>{member?<><span className="small muted">{member.fullName}</span><button className="ghost" onClick={logout}>Sign out</button></>:<><button className="ghost" onClick={()=>{setAuthMode('login');nav('auth')}}>Sign in</button><button className="primary" onClick={()=>{setAuthMode('register');nav('auth')}}>Create account</button></>}</div></header>
-    <div className="layout"><aside className="sidebar"><div className="navlabel">WORKSPACE</div>{links.slice(0,4).map(({id,label,Icon})=><button key={id} onClick={()=>nav(id)} className={`nav ${page===id?'active':''}`}><Icon className="ico" size={18}/>{label}</button>)}<div className="navlabel">WALLET</div>{links.slice(4,6).map(({id,label,Icon})=><button key={id} onClick={()=>nav(id)} className={`nav ${page===id?'active':''}`}><Icon className="ico" size={18}/>{label}</button>)}<div className="navlabel">MANAGEMENT</div><button onClick={()=>nav('admin')} className={`nav ${page==='admin'?'active':''}`}><Settings className="ico" size={18}/>Admin console</button><div className="sidebar-note"><b>Welcome to PesaLinc</b><br/>Rewards depend on approved activities, eligibility checks, and published rules.</div></aside>
-      <main>
-        {page==='auth' && <section className="page"><div className="welcome"><div><h1>{authMode==='login'?'Welcome back':'Create your account'}</h1><div className="muted">Secure member access for PesaLinc.</div></div><button className="ghost" onClick={()=>{setAuthMode(authMode==='login'?'register':'login');setAuthError('');setAuthMessage('')}}>{authMode==='login'?'Create account':'Sign in instead'}</button></div>{authMode==='register'&&<div className="notice"><b>Local development only.</b> Published terms, privacy notice, and verification delivery are not ready. Use fictitious details only.</div>}<div className="card"><form onSubmit={authenticate}>{authMode==='register'&&<><div className="field"><label>Full name</label><input required minLength={2} autoComplete="name" value={authName} onChange={e=>setAuthName(e.target.value)}/></div><div className="field"><label>Kenyan phone number</label><input required placeholder="07XXXXXXXX or +2547XXXXXXXX" autoComplete="tel" value={authPhone} onChange={e=>setAuthPhone(e.target.value)}/></div></>}<div className="field"><label>Email address</label><input required type="email" autoComplete="email" value={authEmail} onChange={e=>setAuthEmail(e.target.value)}/></div><div className="field"><label>Password</label><input required minLength={authMode==='register'?12:1} type="password" autoComplete={authMode==='register'?'new-password':'current-password'} value={authPassword} onChange={e=>setAuthPassword(e.target.value)}/>{authMode==='register'&&<span className="small muted">Use at least 12 characters.</span>}</div>{authMode==='register'&&<label className="small"><input type="checkbox" required/> I acknowledge this development preview has draft policies and should only use fictitious data.</label>}<div style={{marginTop:18}}><button className="primary">{authMode==='login'?'Sign in':'Create account'}</button></div></form>{authError&&<div className="notice" role="alert">{authError}</div>}{authMessage&&<div className="notice" role="status">{authMessage}</div>}{devCodes&&<div className="notice"><b>Local sandbox only.</b> These codes are returned only outside production. Do not deploy this verification shortcut.<div className="field"><label>Email code</label><input inputMode="numeric" value={emailCode} onChange={e=>setEmailCode(e.target.value)}/><button className="secondary" type="button" onClick={()=>verify('email')}>Verify email</button></div><div className="field"><label>Phone code</label><input inputMode="numeric" value={phoneCode} onChange={e=>setPhoneCode(e.target.value)}/><button className="secondary" type="button" onClick={()=>verify('phone')}>Verify phone</button></div></div>}</div><div className="notice">Verification delivery, password recovery, and sign-in rate limits are not yet configured. Do not use real personal information in this development build.</div></section>}
-        {page==='overview' && <><section className="welcome"><div><h1>{member?`Good day, ${member.fullName}`:'Welcome to PesaLinc'} 👋</h1><div className="muted">A transparent place to explore approved earning opportunities.</div></div><button className="primary" onClick={()=>nav('wallet')}>＋ Wallet information</button></section>
-          <div className="notice"><b>Account sign-in required.</b> Balances and personal activity are private and appear only after secure sign-in. No sample earnings are shown here.</div>
-          <div className="grid stats"><div className="card"><div className="stathead">Available balance <span className="staticon"><Wallet size={17}/></span></div><div className="statvalue">{member?money(summary?.available?.amountMinor):'—'}</div><div className="statfoot">{member?'Ledger-backed available balance':'Sign in to view your account'}</div></div><div className="card"><div className="stathead">Pending earnings <span className="staticon"><Coins size={17}/></span></div><div className="statvalue">{member?money(summary?.pending?.amountMinor):'—'}</div><div className="statfoot">Subject to verification</div></div><div className="card"><div className="stathead">Verified referrals <span className="staticon"><UsersRound size={17}/></span></div><div className="statvalue">{member?(summary?.verifiedReferrals??'—'):'—'}</div><div className="statfoot">Server-attributed and qualified</div></div><div className="card"><div className="stathead">Approved earnings <span className="staticon"><ShieldCheck size={17}/></span></div><div className="statvalue" style={{fontSize:18}}>{member?money(summary?.lifetimeApproved?.amountMinor):'—'}</div><div className="statfoot">Verified ledger entries only</div></div></div>
-          <div className="grid two"><div className="card"><div className="sectionhead"><h2>Explore PesaLinc</h2><span className="small muted">Member services</span></div><div className="quick"><button onClick={()=>nav('videos')}><b>▶</b>Watch & learn</button><button onClick={()=>nav('surveys')}><b>☷</b>Surveys & tasks</button><button onClick={()=>nav('referrals')}><b>♧</b>Invite friends</button><button onClick={()=>nav('wallet')}><b>▣</b>M-Pesa wallet</button></div><div className="sectionhead" style={{marginTop:24}}><h2>Recent transactions</h2><button className="ghost" onClick={()=>nav('transactions')}>View all →</button></div><div className="empty">Sign in to view your transaction history.</div></div><div className="refbox"><div className="small" style={{opacity:.8}}>YOUR INVITE LINK</div><h2 style={{margin:'5px 0'}}>Grow with PesaLinc</h2><p>Invite friends using a personal link. Referrals are attributed on the server and count only when eligible.</p><div className="copyrow"><input aria-label="Referral link" readOnly value="Sign in to get your link"/><button disabled className="ghost">Unavailable</button></div><div className="small" style={{marginTop:12,opacity:.8}}>Never pay someone just to join.</div></div></div>
-        </>}
-        {page==='referrals' && <section className="page"><div className="welcome"><div><h1>Referral centre</h1><div className="muted">Share your personal invite link and follow eligible registrations.</div></div></div><div className="refbox"><div className="small">YOUR REFERRAL LINK</div><h2>Invite your network</h2><p>Only genuine, eligible registrations count. Never pay someone just to join.</p><div className="copyrow"><input readOnly value="Sign in to get your personal referral link"/><button disabled className="ghost">Unavailable</button></div></div><div className="card" style={{marginTop:16}}><div className="sectionhead"><h2>Referral summary</h2><span className="pill">Member sign-in required</span></div><div className="empty">Your attributed referrals and approved rewards will appear here after you sign in.</div></div></section>}
-        {['videos','surveys'].includes(page) && <section className="page"><div className="welcome"><div><h1>{page==='videos'?'Watch & learn':'Surveys & tasks'}</h1><div className="muted">Browse verified opportunities published by approved providers.</div></div></div><div className="notice">Rewards require verified completion and review. Clicking a task cannot credit an account.</div><div className="card empty"><ClipboardList size={28}/><p>Sign in to see tasks you are eligible to take.</p><span className="small">No activities or reward amounts are fabricated in this preview.</span></div></section>}
-        {page==='wallet' && <section className="page"><div className="welcome"><div><h1>M-Pesa wallet</h1><div className="muted">View eligibility and request an approved payout.</div></div></div><div className="notice"><b>Payment services are not enabled.</b> No money moves through this preview. Deposits and withdrawals require verified account eligibility and approved provider credentials.</div><div className="grid two"><div className="card"><h2>Wallet availability</h2><p className="muted">Sign in to view a ledger-backed balance. Withdrawal requests are disabled until payout rules, review controls, and a provider sandbox are configured.</p><button className="primary" disabled style={{opacity:.55}}>Sign in required</button></div><div className="card"><h2>Payments and safety</h2><p className="muted">A submitted request is not a settled transaction. Payment completion must be confirmed by the payment provider and recorded in the ledger.</p></div></div></section>}
-        {page==='transactions' && <section className="page"><div className="welcome"><div><h1>Transactions</h1><div className="muted">Your ledger-backed rewards and payment activity.</div></div></div><div className="card"><div className="empty">Sign in to view transactions. Your account will display only verified entries from the financial ledger.</div></div></section>}
-        {page==='admin' && <section className="page"><div className="welcome"><div><h1>Admin console</h1><div className="muted">Protected operations and review tools.</div></div><span className="pill">ROLE RESTRICTED</span></div><div className="notice">Administrative access requires server-checked roles, MFA, and a complete audit trail. This page does not expose administrative records to guests.</div><div className="card empty"><Settings size={28}/><p>Sign in with an authorized staff account to continue.</p></div></section>}
-        <footer>© 2026 PesaLinc · KES · {apiState==='online'?'API connected':'API '+apiState} · No demo funds</footer>
-      </main></div>
+    {header}
+    {member && <aside className="sidebar" aria-label="Member navigation">
+      <div className="navlabel">YOUR ACCOUNT</div>
+      {navItems.map(({ id, label, Icon }) => <button key={id} onClick={() => go(id)} className={`nav ${page === id ? 'active' : ''}`} aria-current={page === id ? 'page' : undefined}>
+        <Icon size={18}/><span>{label}</span>
+      </button>)}
+      <div className="sidebar-note"><ShieldCheck size={18}/><span>Your account activity is private and based on verified records.</span></div>
+    </aside>}
+
+    <main className={member ? 'member-main' : 'public-main'}>
+      {page === 'overview' && !member && <>
+        <section className="hero" id="home">
+          <div className="hero-copy">
+            <div className="eyebrow"><Sparkles size={15}/> EARNING, WITH MORE CLARITY</div>
+            <h1>Make your time<br/><span>count.</span></h1>
+            <p className="hero-lede">Discover learning, research and referral opportunities in one place. Know what counts, how rewards work, and when they’re approved.</p>
+            <div className="hero-actions"><button className="button button-primary" onClick={() => go('videos')}>Explore opportunities <ArrowRight size={17}/></button><button className="text-button" onClick={() => document.getElementById('how-it-works')?.scrollIntoView({ behavior: 'smooth' })}>How PesaLinc works</button></div>
+            <div className="hero-trust"><span><BadgeCheck size={16}/> Clear eligibility</span><span><LockKeyhole size={15}/> Account privacy</span></div>
+          </div>
+          <div className="hero-art" aria-label="PesaLinc opportunities overview">
+            <div className="art-glow"/>
+            <div className="orbit orbit-one"/><div className="orbit orbit-two"/>
+            <div className="orbit-node node-book"><BookOpen size={19}/></div><div className="orbit-node node-users"><UsersRound size={19}/></div>
+            <div className="orbit-node node-check"><CheckCircle2 size={19}/></div>
+            <div className="opportunity-card">
+              <div className="opportunity-top"><span className="opportunity-mark"><CircleDollarSign size={21}/></span><span className="available-tag"><span/> OPPORTUNITIES, VERIFIED FIRST</span></div>
+              <div className="card-rule"/><div className="opportunity-heading">Learn. Contribute.<br/><b>Get rewarded.</b></div>
+              <div className="opportunity-bottom"><span className="mini-avatar">P</span><span>Every reward follows<br/><b>review and approval</b></span><ArrowUpRight size={18}/></div>
+            </div>
+            <div className="art-caption">A more transparent way to participate.</div>
+          </div>
+        </section>
+
+        <section className="launch-note"><div className="launch-note-icon"><Compass size={20}/></div><div><b>PesaLinc is preparing for launch.</b><span> Member accounts, reward opportunities and M-Pesa services will open once verification, provider and account safeguards are in place.</span></div></section>
+
+        <section className="content-section" id="how-it-works">
+          <div className="section-intro"><span className="eyebrow">A SIMPLE, FAIR PROCESS</span><h2>Good work deserves<br/>clear rewards.</h2><p>Every opportunity should explain what to do, who it’s for and how approval works.</p></div>
+          <div className="steps-grid">
+            <article className="step-card"><span className="step-number">01</span><div className="step-icon"><Compass size={21}/></div><h3>Find your fit</h3><p>Browse learning, research and community opportunities with clear eligibility details.</p></article>
+            <article className="step-card"><span className="step-number">02</span><div className="step-icon"><CheckCircle2 size={21}/></div><h3>Complete the activity</h3><p>Follow the task guidance and submit what’s needed for a fair review.</p></article>
+            <article className="step-card"><span className="step-number">03</span><div className="step-icon"><Wallet size={21}/></div><h3>Track approved rewards</h3><p>Review decisions and account activity in one secure member workspace.</p></article>
+          </div>
+        </section>
+
+        <section className="content-section opportunity-section" id="opportunities">
+          <div className="section-heading-row"><div><span className="eyebrow">WAYS TO TAKE PART</span><h2>Opportunities that fit your day.</h2></div><p>Offers appear when they’re verified, funded and open to eligible members.</p></div>
+          <div className="feature-grid">
+            <article className="feature-card feature-blue"><span className="feature-icon"><BookOpen size={20}/></span><span className="feature-label">LEARN</span><h3>Watch & learn</h3><p>Explore useful lessons and learning activities shared by verified partners.</p><span className="feature-link">Clear time and completion rules <ArrowRight size={15}/></span></article>
+            <article className="feature-card feature-green"><span className="feature-icon"><ClipboardList size={20}/></span><span className="feature-label">CONTRIBUTE</span><h3>Surveys & tasks</h3><p>Share considered feedback and complete research activities you qualify for.</p><span className="feature-link">Eligibility shown up front <ArrowRight size={15}/></span></article>
+            <article className="feature-card feature-sand"><span className="feature-icon"><ArrowUpRight size={20}/></span><span className="feature-label">GROW</span><h3>Refer responsibly</h3><p>Invite people you know. Only eligible, genuine registrations can qualify.</p><span className="feature-link">No fee to join <ArrowRight size={15}/></span></article>
+          </div>
+        </section>
+
+        <section className="safety-banner"><div className="safety-icon"><ShieldCheck size={23}/></div><div><span className="eyebrow">BUILT AROUND TRUST</span><h2>Your progress should be easy to understand.</h2><p>Rewards are reviewed before approval. Account records stay private, and no one should ask you to pay to join.</p></div><button className="button button-light" onClick={() => go('auth')}>Member sign in <ArrowRight size={16}/></button></section>
+        <footer className="public-footer"><a className="brand" href="#home" onClick={(event) => { event.preventDefault(); go('overview'); }}><span className="logo">P</span><span>PesaLinc</span></a><span>© 2026 PesaLinc · Kenya · KES</span><span>Rewards are subject to eligibility and approval.</span></footer>
+      </>}
+
+      {page === 'auth' && <section className="auth-layout">
+        <div className="auth-aside"><span className="eyebrow">PESALINC MEMBERS</span><h1>Your workspace<br/>starts here.</h1><p>Sign in to follow approved activity, view your account and manage your opportunities.</p><div className="auth-promise"><ShieldCheck size={19}/><span>Private account access<br/><b>Personal details stay protected.</b></span></div></div>
+        <div className="auth-card"><button className="back-link" onClick={() => go('overview')}>← Back to PesaLinc</button><h2>Welcome back</h2><p>Sign in with your member details.</p><form onSubmit={signIn}>
+          <div className="field"><label htmlFor="email">Email address</label><input id="email" required type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)}/></div>
+          <div className="field"><label htmlFor="password">Password</label><input id="password" required type="password" autoComplete="current-password" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)}/></div>
+          {authError && <div className="form-error" role="alert">{authError}</div>}
+          <button className="button button-primary submit-button" disabled={authBusy}>{authBusy ? 'Signing in…' : 'Sign in'} <ArrowRight size={17}/></button>
+        </form><div className="registration-note"><LockKeyhole size={15}/><span>New member registration opens at launch.</span></div></div>
+      </section>}
+
+      {page === 'overview' && member && <section className="member-page">
+        <div className="member-welcome"><div><span className="eyebrow">YOUR PESALINC ACCOUNT</span><h1>Welcome back, {member.fullName.split(' ')[0]}.</h1><p>Here’s your account activity at a glance.</p></div><div className="status-chip"><span/> {member.status === 'ACTIVE' ? 'Account active' : 'Verification required'}</div></div>
+        {summaryState === 'error' ? <div className="state-panel"><ShieldCheck size={23}/><div><b>Your account summary couldn’t load.</b><p>Please refresh the page to try again.</p></div><button className="button button-outline" onClick={() => { setSummaryState('loading'); setMember({ ...member }); }}>Retry</button></div> : <div className="metric-grid">
+          <article className="metric-card metric-primary"><span className="metric-icon"><Wallet size={18}/></span><span className="metric-label">Available balance</span><b>{summaryState === 'ready' && summary ? money(summary.available.amountMinor) : 'Loading'}</b><small>Approved ledger balance</small></article>
+          <article className="metric-card"><span className="metric-icon"><CircleDollarSign size={18}/></span><span className="metric-label">Pending rewards</span><b>{summaryState === 'ready' && summary ? money(summary.pending.amountMinor) : 'Loading'}</b><small>Awaiting review</small></article>
+          <article className="metric-card"><span className="metric-icon"><UsersRound size={18}/></span><span className="metric-label">Verified referrals</span><b>{summaryState === 'ready' && summary ? summary.verifiedReferrals : 'Loading'}</b><small>Eligible registrations</small></article>
+          <article className="metric-card"><span className="metric-icon"><ShieldCheck size={18}/></span><span className="metric-label">Approved earnings</span><b>{summaryState === 'ready' && summary ? money(summary.lifetimeApproved.amountMinor) : 'Loading'}</b><small>Verified activity</small></article>
+        </div>}
+        <div className="member-lower"><section className="panel"><div className="panel-head"><div><span className="eyebrow">YOUR ACTIVITY</span><h2>Recent transactions</h2></div><button className="text-button" onClick={() => go('transactions')}>View all <ArrowRight size={15}/></button></div>{transactionTable(transactions, transactionState)}</section>
+          <section className="member-callout"><span className="member-callout-icon"><Compass size={19}/></span><span className="eyebrow">NEXT STEP</span><h2>Find an opportunity that fits.</h2><p>Browse activities that are open, verified and matched to your eligibility.</p><button className="button button-primary" onClick={() => go('videos')}>Explore opportunities <ArrowRight size={16}/></button></section></div>
+      </section>}
+
+      {page === 'referrals' && <MemberPage title="Referral centre" description="Invite people you know and keep track of eligible registrations."><div className="service-state"><span className="service-icon"><UsersRound size={22}/></span><span className="eyebrow">REFERRALS</span><h2>Referral tracking is being prepared.</h2><p>Your personal invite link and eligible referral activity will appear here once the referral service is active.</p><div className="quiet-note"><ShieldCheck size={16}/> Genuine registrations only. Never pay to join.</div></div></MemberPage>}
+
+      {(page === 'videos' || page === 'surveys') && <MemberPage title={page === 'videos' ? 'Watch & learn' : 'Surveys & tasks'} description={page === 'videos' ? 'Learning activities from verified partners.' : 'Research and community tasks open to eligible members.'}>
+        {taskMessage && <div className="form-message" role="status">{taskMessage}</div>}
+        {taskState === 'error' ? <div className="state-panel"><Compass size={22}/><div><b>Opportunities couldn’t load.</b><p>Please refresh the page to try again.</p></div></div> : taskState === 'loading' ? <div className="loading-panel">Loading current opportunities…</div> : matchingTasks.length ? <div className="task-grid">{matchingTasks.map((task) => <article className="task-card" key={task.id}><div className="task-card-top"><span className="task-type">{task.kind.replaceAll('_', ' ')}</span><span className="task-reward">{money(task.rewardMinor, task.currency)}</span></div><h2>{task.title}</h2><p>{task.description}</p><div className="task-meta"><span>{task.campaign.name}</span>{task.endsAt && <span>Closes {new Date(task.endsAt).toLocaleDateString('en-KE')}</span>}</div><button className="button button-primary" onClick={() => startTask(task.id)}>{member ? 'Start activity' : 'Sign in to continue'} <ArrowRight size={16}/></button></article>)}</div> : <div className="state-panel"><CheckCircle2 size={23}/><div><b>No opportunities are open right now.</b><p>New activities will appear here when they’re verified, funded and available to eligible members.</p></div></div>}
+      </MemberPage>}
+
+      {page === 'wallet' && <MemberPage title="M-Pesa wallet" description="Your account balance and payout information."><div className="wallet-panel"><div className="wallet-panel-head"><span className="wallet-icon"><Wallet size={21}/></span><span className="eyebrow">SECURE PAYOUTS</span></div><h2>M-Pesa services are being prepared.</h2><p>Balances are shown only after approval. Payout requests will open after provider verification, account checks and review controls are in place.</p><div className="wallet-facts"><div><ArrowDownLeft size={17}/><span><b>Deposits</b><small>Not required to join</small></span></div><div><ArrowUpRight size={17}/><span><b>Withdrawals</b><small>Available after launch checks</small></span></div></div><div className="quiet-note"><ShieldCheck size={16}/> PesaLinc will never ask you to send money to unlock rewards.</div></div></MemberPage>}
+
+      {page === 'transactions' && <MemberPage title="Transactions" description="A clear record of approved rewards and account activity."><div className="panel transaction-panel">{transactionTable(transactions, transactionState)}</div></MemberPage>}
+    </main>
+    {member && <nav className="mobile-nav" aria-label="Member navigation">{navItems.map(({ id, label, Icon }) => <button key={id} onClick={() => go(id)} className={page === id ? 'active' : ''} aria-current={page === id ? 'page' : undefined}><Icon size={18}/><span>{label.split(' ')[0]}</span></button>)}</nav>}
   </div>;
+}
+
+function MemberPage({ title, description, children }: { title: string; description: string; children: React.ReactNode }) {
+  return <section className="member-page"><div className="page-heading"><span className="eyebrow">PESALINC MEMBERS</span><h1>{title}</h1><p>{description}</p></div>{children}</section>;
+}
+
+function transactionTable(items: Transaction[], state: 'loading' | 'ready' | 'error') {
+  if (state === 'loading') return <div className="loading-panel">Loading account activity…</div>;
+  if (state === 'error') return <div className="state-panel compact"><ShieldCheck size={20}/><div><b>Activity couldn’t load.</b><p>Refresh the page to try again.</p></div></div>;
+  if (!items.length) return <div className="state-panel compact"><CheckCircle2 size={20}/><div><b>No transactions yet.</b><p>Approved account activity will appear here.</p></div></div>;
+  return <div className="transaction-list">{items.map((item) => <div className="transaction-row" key={item.id}><span className="transaction-symbol"><CircleDollarSign size={18}/></span><span className="transaction-copy"><b>{item.type.replaceAll('_', ' ').toLowerCase()}</b><small>{new Date(item.createdAt).toLocaleDateString('en-KE')} · {item.externalReference || item.relatedId || 'Account activity'}</small></span><span className="transaction-amount">{money(item.amountMinor, item.currency)}<small>{item.status.replaceAll('_', ' ')}</small></span></div>)}</div>;
 }
